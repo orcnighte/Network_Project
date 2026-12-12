@@ -14,7 +14,7 @@ from tests.helpers import connect, register, rpc
 
 
 class AttachmentTests(unittest.TestCase):
-    
+    @classmethod
     def setUpClass(cls):
         cls.root = tempfile.mkdtemp(prefix="minimail-phase2-")
         cls.data_dir = os.path.join(cls.root, "server-data")
@@ -28,7 +28,7 @@ class AttachmentTests(unittest.TestCase):
         if alice_response["code"] != 200 or bob_response["code"] != 200:
             raise AssertionError((alice_response, bob_response))
 
-    
+    @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server_thread.join(timeout=2)
