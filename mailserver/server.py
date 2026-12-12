@@ -4,6 +4,7 @@ import socket
 import threading
 
 from common.protocol import FrameLengthError, InvalidJSONError, recv_message, send_message
+from mailserver import attachments
 from mailserver.storage import CONFLICT, Storage
 from mailserver.validation import (CloseConnection, FieldError, require_address,
                                    require_msg_id, require_str, require_username)
@@ -174,10 +175,8 @@ class Session:
             "to": f"{to_user}@{to_domain}",
             "subject": require_str(msg, "subject"),
             "body": require_str(msg, "body"),
-            "attachments": msg.get("attachments"),
+            "attachments": attachments.validate_list(msg.get("attachments")),
         }
-        if mail["attachments"] != []:
-            raise FieldError("Attachments are not supported yet")
         if to_domain != self.server.domain:
             self.reply("SEND", 550, f"Domain {to_domain} is not served here",
                        msg_id=msg_id)
@@ -185,7 +184,9 @@ class Session:
         if not self.storage.user_exists(to_user):
             self.reply("SEND", 550, "Recipient not found", msg_id=msg_id)
             return True
-        paths = []
+        paths = attachments.receive(self, "SEND", mail)
+        if paths is None:
+            return True
         code, message = self.store(to_user, mail, paths)
         self.reply("SEND", code or 200, message, msg_id=msg_id)
         return True
@@ -201,6 +202,7 @@ class Session:
             return True
         mail, paths = found
         self.reply("FETCH", 200, mail=mail)
+        attachments.send_for_fetch(self, mail, paths)
         return True
 
     def handle_delete(self, msg):
