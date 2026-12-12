@@ -5,6 +5,8 @@ import threading
 
 from common.protocol import FrameLengthError, InvalidJSONError, recv_message, send_message
 from mailserver import attachments
+from mailserver import inbound, relay
+from mailserver.resolver import Resolver
 from mailserver.storage import CONFLICT, Storage
 from mailserver.validation import (CloseConnection, FieldError, require_address,
                                    require_msg_id, require_str, require_username)
@@ -50,6 +52,8 @@ class MailServer:
         os.makedirs(config.data_dir, exist_ok=True)
         self.storage = Storage(config.data_dir)
         self.resolver = None
+        if config.name_server:
+            self.resolver = Resolver(config.name_server, config.name_server_port)
         self.listener = socket.create_server((config.host, config.port))
         self.address = self.listener.getsockname()
         self.running = True
@@ -178,9 +182,7 @@ class Session:
             "attachments": attachments.validate_list(msg.get("attachments")),
         }
         if to_domain != self.server.domain:
-            self.reply("SEND", 550, f"Domain {to_domain} is not served here",
-                       msg_id=msg_id)
-            return True
+            return relay.deliver_remote(self, mail, to_domain)
         if not self.storage.user_exists(to_user):
             self.reply("SEND", 550, "Recipient not found", msg_id=msg_id)
             return True
@@ -213,12 +215,10 @@ class Session:
         return True
 
     def handle_hello(self, msg):
-        self.reply("HELLO", 400, "Not implemented yet")
-        return True
+        return inbound.handle_hello(self, msg)
 
     def handle_relay(self, msg):
-        self.reply("RELAY", 400, "Not implemented yet")
-        return True
+        return inbound.handle_relay(self, msg)
 
 
 def main():
