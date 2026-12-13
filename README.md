@@ -1,70 +1,133 @@
-# MiniMail
+# MiniMail — سامانه ایمیل ساده
 
-A lightweight email system built from sockets for a computer networks course. MiniMail pairs a command-line client with a multi-domain mail service, a small DNS name server, and file transfers over TCP.
+کلاینت خط فرمان، سرور ایمیل (TCP 2525) و name server (UDP 53)، همه با Python و فقط کتابخانه استاندارد.
 
-**Project status** · In development. The architecture and milestones below describe the planned system. The Docker walkthrough applies once the services and configuration are in place.
-
-## How delivery works
-
-When `alice@a.test` sends a message to `bob@b.test`, Alice's client submits it to the `a.test` mail server. That server looks up the destination's `MX` record, resolves its mail host's `A` record, and connects directly to `b.test`. The sender receives confirmation after the destination accepts and stores the message.
-
-```mermaid
-flowchart LR
-    Alice["Alice's CLI"] -->|Submit over TCP| A["a.test mail server"]
-    A -->|MX and A over UDP| DNS["Name server"]
-    A -->|Relay over TCP| B["b.test mail server"]
-    A -->|Relay over TCP| C["c.test reference server"]
-    Bob["Bob's CLI"] -->|Read over TCP| B
+```
+common/       protocol.py, transfer.py, dnswire.py
+mailserver/   server.py, storage.py, validation.py, attachments.py, resolver.py, relay.py, inbound.py, Dockerfile
+nameserver/   server.py, Dockerfile
+client/       mailclient.py, cli.py, Dockerfile
+tests/        test_protocol.py, test_part1.py, test_part2.py, test_part3.py, loss_experiment.py
+results/      results.csv, *.pcap, report
 ```
 
-| Component | Design |
-| --- | --- |
-| CLI | Register, sign in, send mail, and list, fetch, or delete inbox messages. |
-| Mail server | Serve clients concurrently on TCP port `2525`, persist accounts and inboxes in SQLite, and relay messages between domains. |
-| Name server | Answer `A` and `MX` queries on UDP port `53` using `zones.txt`. Mail servers cache DNS answers until their TTL expires. |
-| TCP protocol | Prefix each UTF-8 JSON message with its length as a four-byte unsigned big-endian integer. The length counts the JSON bytes alone. |
-| Attachments | Stream file bytes over the same TCP connection and verify the declared size and SHA-256 digest before making an incoming message visible. |
+## اجرا با Docker
 
-## Repository layout
-
-| Path | Contents |
-| --- | --- |
-| `common/` | Shared TCP framing, DNS encoding and decoding, and attachment transfer. |
-| `client/` | Command-line client and its Dockerfile. |
-| `mailserver/` | TCP service, command handlers, authentication, storage, DNS resolution, relay, and its Dockerfile. |
-| `nameserver/` | UDP service, zone-file parser, and its Dockerfile. |
-| `docker-compose.yml` | Local topology with `a.test`, `b.test`, the DNS service, and the course-provided `c.test` reference server. |
-| `zones.txt` | `A` and `MX` records for the lab domains. |
-| `tests/` | Protocol, local mail, inter-domain delivery, and attachment tests. |
-| `results/` | Test output, logs, `results.csv`, packet captures, and the network report. |
-
-## Development roadmap
-
-- [ ] **TCP framing** · Read a message split across several TCP reads and two messages sent back to back. Verify a real `QUIT` round trip.
-- [ ] **Local mail** · Add registration, login, and inbox management. Verify persistence after restart and test at least five concurrent clients.
-- [ ] **Inter-domain delivery** · Add DNS lookup and caching, then `HELLO` and `RELAY`. Test both directions with `c.test`, unreachable destinations, and repeated delivery with the same message ID.
-- [ ] **Attachments** · Support upload, relay, and download. Test successful transfer, an incorrect digest, and an interrupted stream.
-- [ ] **Network evaluation** · Record transfer results, capture traffic, and document the lab findings.
-
-| Owner | First task | Main responsibility |
-| --- | --- | --- |
-| Member 1 | Start `mailserver/storage.py` with account storage. | Mail server, authentication, inbox storage, and relay. |
-| Member 2 | Start `common/protocol.py` with `recv_exact`. | Shared TCP protocol, CLI, attachment transfer, and integration tests. |
-| Member 3 | Start `zones.txt` and `nameserver/zones.py`. | DNS, Docker Compose, and network captures. |
-
-## Planned Docker walkthrough
-
-Use Docker with Compose and the reference image archive supplied by the course. After the Compose configuration is ready, run the following commands from the repository root.
-
-```bash
+```powershell
 docker load -i minimail-reference-1.0.tar.gz
+```
+```powershell
 docker compose up --build
 ```
 
-For the first end-to-end check, create a sender on `a.test` and a recipient on `b.test`. Send a short message from the sender's CLI, then sign in through `b.test` and fetch it from the recipient's inbox. Repeat in both directions with `c.test`. Check the Compose logs for delivery outcomes.
+| سرویس | IP | دامنه | پورت روی میزبان |
+|---|---|---|---|
+| nameserver | 10.0.0.10 | — | — |
+| mail-a | 10.0.0.2 | a.test | 2525 |
+| mail-b | 10.0.0.3 | b.test | 2526 |
+| reference | 10.0.0.4 | c.test (carol / dave) | 2527 |
 
-## Network evaluation
+دامنه هر سرور و آدرس name server از متغیرهای محیطی `docker-compose.yml` خوانده می‌شوند (`DOMAIN`, `NAME_SERVER`, `DATA_DIR`).
 
-Transfer the same **1 MiB** file under normal conditions and with **10 ms delay and 1% packet loss** on the egress of the team's mail containers. Record the size, elapsed time, and outcome in `results/results.csv`, and record the source and received SHA-256 digests with the test evidence. Interrupt a separate transfer and verify that no partial message appears in the recipient's inbox.
+کلاینت‌ها (هر کدام فقط به سرور دامنه خودش وصل می‌شود):
 
-Include packet captures and a report of at most three pages. Cite frame numbers for a TCP connection, a DNS query, and a TCP retransmission. Keep runtime databases, downloaded files, and temporary transfer files out of Git.
+```powershell
+docker compose run --rm client-a
+```
+```powershell
+docker compose run --rm client-b
+```
+
+```
+minimail> register alice
+minimail> login alice
+minimail> send bob@b.test -s "Hello" -b "Hi Bob" -a /results/some-file.bin
+minimail> list
+minimail> read #1
+minimail> delete #1
+minimail> quit
+```
+
+اگر `send` خطای 451 داد، دستور `resend` همان ایمیل را با همان `msg_id` دوباره می‌فرستد.
+
+بررسی name server با dig (از یک کانتینر روی همان شبکه):
+
+```powershell
+docker compose run --rm client-a sh -c "apt-get update -qq && apt-get install -y -qq dnsutils >/dev/null && dig @10.0.0.10 -p 53 b.test MX"
+```
+
+لاگ‌ها:
+
+```powershell
+docker compose logs mail-a mail-b nameserver reference
+```
+
+## اجرای محلی بدون Docker
+
+```powershell
+$env:ZONE_FILE="zones.txt"; $env:LISTEN_HOST="127.0.0.1"; $env:LISTEN_PORT="5353"; python -m nameserver.server
+```
+```powershell
+$env:DOMAIN="a.test"; $env:LISTEN_PORT="2525"; $env:NAME_SERVER="127.0.0.1"; $env:NAME_SERVER_PORT="5353"; python -m mailserver.server
+```
+```powershell
+python -m client.cli --host 127.0.0.1 --port 2525
+```
+
+برای دو دامنه روی یک کامپیوتر، سرورها را روی `127.0.0.2` و `127.0.0.3` با `LISTEN_HOST` اجرا کنید و همین آدرس‌ها را در `zones.txt` بگذارید (`tests/test_part2.py` دقیقاً همین کار را می‌کند).
+
+## تست‌ها
+
+```powershell
+python -m unittest discover -s tests -t . -v
+```
+
+| فایل | چه چیزی را بررسی می‌کند |
+|---|---|
+| `tests/test_protocol.py` | پیام تکه‌تکه، دو پیام پشت‌سرهم، طول و JSON نامعتبر |
+| `tests/test_part1.py` | ثبت‌نام/ورود/خطاها، SEND/LIST/FETCH/DELETE، msg_id تکراری و 409، persistence بعد از ری‌استارت، ۵ کلاینت همزمان + یک کلاینت گیرکرده |
+| `tests/test_part2.py` | قالب باینری DNS (حتی با رکورد EDNS که dig می‌فرستد)، MX→A، NXDOMAIN، cache تا TTL، سه تلاش مجدد و 451، HELLO/RELAY و 403، RELAY تکراری و 409، سرور مقصد خاموش (451) و ارسال دوباره، پیوست ۱ MiB بین دو دامنه |
+| `tests/test_part3.py` | پیوست ۱ MiB و فایل خالی، hash نادرست (451 و اتصال باز)، ارسال ناقص (timeout و بستن اتصال)، قطع اتصال و پاک شدن فایل موقت، hash نادرست در دانلود |
+
+## بخش چهارم: packet loss و ضبط ترافیک
+
+۱. ضبط ترافیک روی سرور a (در یک ترمینال جدا، و بعد از پایان انتقال با Ctrl+C متوقف شود):
+
+```powershell
+docker compose exec mail-a tcpdump -i eth0 -w /results/capture-normal.pcap
+```
+
+۲. انتقال در شبکه عادی:
+
+```powershell
+docker compose run --rm client-a python -m tests.loss_experiment --label normal --results /results/results.csv
+```
+
+۳. اعمال ۱۰ms تأخیر و ۱٪ loss روی خروجی سرورهای خودمان (نه reference):
+
+```powershell
+docker compose exec mail-a tc qdisc add dev eth0 root netem delay 10ms loss 1%
+```
+```powershell
+docker compose exec mail-b tc qdisc add dev eth0 root netem delay 10ms loss 1%
+```
+
+۴. ضبط جدید و تکرار انتقال با loss:
+
+```powershell
+docker compose exec mail-a tcpdump -i eth0 -w /results/capture-loss.pcap
+```
+```powershell
+docker compose run --rm client-a python -m tests.loss_experiment --label loss1pct --results /results/results.csv
+```
+
+۵. پاک کردن تنظیمات:
+
+```powershell
+docker compose exec mail-a tc qdisc del dev eth0 root
+```
+```powershell
+docker compose exec mail-b tc qdisc del dev eth0 root
+```
+
+نتیجه هر اجرا (اندازه، مدت، تطابق SHA-256) در `results/results.csv` اضافه می‌شود. در Wireshark فیلترهای `dns`، `tcp.port == 2525` و `tcp.analysis.retransmission` برای پیدا کردن شماره بسته‌های گزارش کافی‌اند.
