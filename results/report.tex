@@ -1,0 +1,135 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{xepersian}
+\settextfont{Vazirmatn}
+\setlatintextfont{DejaVu Serif}
+\setlatinmonofont[Scale=0.85]{DejaVu Sans Mono}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{0.6em}{}
+\titlespacing*{\section}{0pt}{1.1em}{0.5em}
+\setlength{\parskip}{0.35em}
+\setlength{\emergencystretch}{3em}
+\sloppy
+\renewcommand{\arraystretch}{1.18}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[R]{\small گزارش تحلیل ترافیک \lr{MiniMail}}
+\fancyhead[L]{\small شبکه‌های کامپیوتری}
+\fancyfoot[C]{\small\thepage}
+\newcommand{\code}[1]{\lr{\texttt{#1}}}
+
+\title{\textbf{گزارش تحلیل ترافیک شبکه}\\[0.3em]\large پروژه \lr{MiniMail}: انتقال فایل در شبکه عادی و با یک درصد \lr{packet loss}}
+\author{گروه \lr{MiniMail}}
+\date{آذر ۱۴۰۵}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\section{محیط آزمایش}
+سامانه با \code{docker compose} روی \lr{Ubuntu} در \lr{WSL2} اجرا شد. همه سرویس‌ها روی شبکه \code{10.0.0.0/24} هستند:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+سرویس & آدرس & نقش \\
+\midrule
+\code{nameserver} & \code{10.0.0.10} & پاسخ به رکوردهای \lr{A} و \lr{MX} روی \lr{UDP 53} \\
+\code{mail-a} & \code{10.0.0.2} & سرور ایمیل \code{a.test} روی \lr{TCP 2525} \\
+\code{mail-b} & \code{10.0.0.3} & سرور ایمیل \code{b.test} روی \lr{TCP 2525} \\
+\code{reference} & \code{10.0.0.4} & سرور مرجع \code{c.test} \\
+\code{client-a} & \code{10.0.0.5} & کلاینتی که اسکریپت آزمایش را اجرا می‌کند \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+اسکریپت \code{tests/loss\_experiment.py} یک فایل تصادفی \lr{1 MiB} می‌سازد، آن را از \code{a.test} برای کاربری روی \code{b.test} می‌فرستد، از \code{b.test} دریافت می‌کند و \lr{SHA-256} دو طرف را مقایسه می‌کند. ترافیک با \code{tcpdump} روی رابط \code{eth0} کانتینر \code{mail-a} ضبط شد. پیش از هر ضبط، \code{mail-a} یک بار راه‌اندازی مجدد شد تا \lr{cache} مربوط به \lr{DNS} خالی باشد و پرس‌وجوی \lr{DNS} در فایل دیده شود. برای حالت دوم، روی خروجی هر دو سرور خودمان (نه سرور مرجع) این تنظیم اعمال شد:
+\begin{center}
+\code{tc qdisc add dev eth0 root netem delay 10ms loss 1\%}
+\end{center}
+
+\section{نتیجه انتقال}
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+حالت & اندازه فایل (بایت) & زمان (ثانیه) & نرخ تقریبی & تطابق \lr{SHA-256} \\
+\midrule
+عادی & \lr{1,048,576} & \lr{0.027} & \lr{36.9 MiB/s} & بله \\
+\lr{10 ms} تأخیر و \lr{1\%} \lr{loss} & \lr{1,048,576} & \lr{0.503} & \lr{2.0 MiB/s} & بله \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+در هر دو حالت فایل کامل و بدون تغییر رسید. با \lr{loss} و تأخیر، زمان انتقال حدود ۱۹ برابر شد. دلیل اصلی آن تأخیر \lr{10 ms} روی هر مسیر است: هر رفت‌وبرگشت بین سرورها دست‌کم \lr{20 ms} طول می‌کشد و \lr{TCP} چند \lr{RTT} برای باز کردن پنجره ارسال لازم دارد. بسته‌های گم‌شده هم با ارسال مجدد جبران شدند (بخش ۵) و برنامه از هیچ‌کدام از این‌ها باخبر نشد. اثر تأخیر در فایل ضبط‌شده هم پیداست: در \code{capture-loss.pcap} فاصله \lr{SYN} (بسته ۱۰۹) تا \lr{SYN/ACK} (بسته ۱۱۰) حدود \lr{10 ms} است، در حالی که در شبکه عادی کمتر از \lr{0.1 ms} است.
+
+\section{پرس‌وجوی DNS}
+فایل \code{capture-normal.pcap}، فیلتر \code{dns}. سرور \code{a.test} پس از دریافت \lr{SEND} برای \code{bob@b.test}، مقصد را در دو مرحله پیدا می‌کند:
+
+\begin{center}
+\begin{tabular}{clll}
+\toprule
+بسته & مسیر & نوع & محتوا \\
+\midrule
+۲۶ & \code{10.0.0.2 → 10.0.0.10} & \lr{query}، \code{id=0x2dae} & \lr{MX} \code{b.test} \\
+۲۷ & \code{10.0.0.10 → 10.0.0.2} & \lr{response} & \code{10 mail.b.test}، \lr{TTL 30} \\
+۲۸ & \code{10.0.0.2 → 10.0.0.10} & \lr{query}، \code{id=0x301b} & \lr{A} \code{mail.b.test} \\
+۲۹ & \code{10.0.0.10 → 10.0.0.2} & \lr{response} & \code{10.0.0.3}، \lr{TTL 30} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+شناسه هر پاسخ با پرس‌وجوی خودش یکی است و هر پاسخ کمتر از \lr{0.3 ms} بعد رسیده است. بلافاصله بعد از آن، \code{a.test} به آدرس به‌دست‌آمده وصل می‌شود (بسته ۸۳). در فایل \code{capture-loss.pcap} همین چهار پرس‌وجو در بسته‌های ۲۶ تا ۲۹ آمده‌اند.
+
+\section{یک اتصال TCP}
+فایل \code{capture-normal.pcap}، اتصال کلاینت \code{10.0.0.5:51940} به \code{a.test:2525} که ایمیل همراه با پیوست را فرستاد (فیلتر \code{tcp.port == 51940}):
+
+\begin{center}
+\begin{tabular}{cll}
+\toprule
+بسته & جهت & توضیح \\
+\midrule
+۱۵ & کلاینت \lr{→} سرور & \lr{SYN} \\
+۱۶ & سرور \lr{→} کلاینت & \lr{SYN, ACK} \\
+۱۷ & کلاینت \lr{→} سرور & \lr{ACK}؛ پایان \lr{handshake} سه‌مرحله‌ای \\
+۱۸ & کلاینت \lr{→} سرور & اولین پیام پروتکل (۵۹ بایت: ۴ بایت طول و \lr{JSON}) \\
+۲۳ & کلاینت \lr{→} سرور & درخواست \lr{SEND} با مشخصات پیوست (۲۷۲ بایت) \\
+۳۰ & سرور \lr{→} کلاینت & پاسخ سرور؛ پس از آن بایت‌های پیوست روی همین اتصال می‌آیند \\
+۱۲۳ & کلاینت \lr{→} سرور & \lr{QUIT} \\
+۱۲۵ & سرور \lr{→} کلاینت & \lr{FIN, ACK}؛ سرور پس از پاسخ به \lr{QUIT} اتصال را می‌بندد \\
+۱۲۶ & کلاینت \lr{→} سرور & \lr{FIN, ACK} \\
+۱۲۷ & سرور \lr{→} کلاینت & \lr{ACK}؛ پایان اتصال \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+اتصال بین دو سرور هم در همین فایل دیده می‌شود: \code{a.test:46808 → b.test:2525} با \lr{SYN} در بسته ۸۳، \lr{SYN/ACK} در ۸۴، \lr{ACK} در ۸۵ و پیام \lr{HELLO} در ۸۶.
+
+\section{ارسال مجدد TCP}
+فایل \code{capture-loss.pcap}، اتصال \lr{relay} از \code{a.test:40914} به \code{b.test:2525}. این بسته‌ها با فیلتر \code{tcp.analysis.retransmission} پیدا می‌شوند:
+
+\begin{center}
+\begin{tabular}{cll}
+\toprule
+بسته & جهت & توضیح \\
+\midrule
+۲۳۵ & \code{b.test → a.test} & \lr{ACK} با \code{ack=813232438} و گزینه \lr{SACK} \\
+۲۳۶، ۲۳۷ & \code{b.test → a.test} & دو \lr{ACK} تکراری با همان \code{ack} (\lr{Dup ACK}) \\
+۲۳۸ & \code{a.test → b.test} & ارسال مجدد از \code{seq=813232438} (۱۷۳۷۶ بایت) \\
+۲۳۹ & \code{a.test → b.test} & ادامه ارسال مجدد از \code{seq=813249814} (۲۸۹۶ بایت) \\
+۲۴۰، ۲۴۱ & \code{b.test → a.test} & \code{ack} به \code{813249814} و سپس \code{813372606} جلو می‌رود \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+بخشی از داده که از \code{seq=813232438} شروع می‌شد در صف \lr{netem} دور ریخته شد. \code{b.test} داده‌های بعدی را گرفت، اما چون این بخش را نداشت، سه بار همان \code{ack} را فرستاد و با \lr{SACK} اعلام کرد چه چیزهایی رسیده است. \code{a.test} پس از دو \lr{ACK} تکراری، بدون منتظر ماندن برای \lr{timeout}، همان بازه را دوباره فرستاد (\lr{fast retransmit}). فاصله بسته ۲۳۷ تا ۲۳۸ حدود \lr{10 ms} است، یعنی همان تأخیر \lr{netem}. پس از رسیدن داده، \code{ack} در بسته ۲۴۱ تا انتهای داده‌هایی که قبلاً با \lr{SACK} تأیید شده بود جلو پرید. \lr{Wireshark} بسته ۲۳۸ را \lr{TCP Fast Retransmission} و بسته‌های ۲۳۶ و ۲۳۷ را \lr{Dup ACK} نشان می‌دهد.
+
+\textbf{دو نکته درباره فایل ضبط‌شده:} بسته‌ای که گم شد در فایل نیست، چون \lr{netem} آن را پیش از نقطه ضبط \code{tcpdump} دور ریخته است. همچنین برخی بسته‌ها تا حدود \lr{64 KB} داده دارند. علتش \lr{segmentation offload} در رابط مجازی \lr{Docker} است: هسته چند بخش \lr{TCP} را به‌صورت یک بسته بزرگ ضبط می‌کند.
+
+\section{جمع‌بندی}
+پروتکل ایمیل در هر دو حالت فایل \lr{1 MiB} را کامل و با \lr{SHA-256} درست منتقل کرد. \lr{DNS} با دو پرس‌وجوی \lr{MX} و \lr{A} آدرس سرور مقصد را پیدا کرد، و \lr{TCP} با \lr{Dup ACK}، \lr{SACK} و \lr{fast retransmit} بسته گم‌شده را بدون دخالت برنامه جبران کرد. هزینه این کار افزایش زمان انتقال از \lr{0.027} به \lr{0.503} ثانیه بود که بیشترش ناشی از تأخیر اضافه‌شده است.
+
+\end{document}
