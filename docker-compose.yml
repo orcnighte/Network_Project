@@ -1,0 +1,89 @@
+services:
+  nameserver:
+    build: { context: ., dockerfile: nameserver/Dockerfile }
+    environment:
+      ZONE_FILE: /app/zones.txt
+    volumes:
+      - ./zones.txt:/app/zones.txt:ro
+    networks:
+      mail: { ipv4_address: 10.0.0.10 }
+
+  mail-a:
+    build: { context: ., dockerfile: mailserver/Dockerfile }
+    environment:
+      DOMAIN: a.test
+      NAME_SERVER: 10.0.0.10
+      DATA_DIR: /data
+    cap_add: [NET_ADMIN]
+    volumes:
+      - mail-a-data:/data
+      - ./results:/results
+    ports: ["2525:2525"]
+    depends_on: [nameserver]
+    networks:
+      mail: { ipv4_address: 10.0.0.2 }
+
+  mail-b:
+    build: { context: ., dockerfile: mailserver/Dockerfile }
+    environment:
+      DOMAIN: b.test
+      NAME_SERVER: 10.0.0.10
+      DATA_DIR: /data
+    cap_add: [NET_ADMIN]
+    volumes:
+      - mail-b-data:/data
+      - ./results:/results
+    ports: ["2526:2525"]
+    depends_on: [nameserver]
+    networks:
+      mail: { ipv4_address: 10.0.0.3 }
+
+  reference:
+    image: minimail-reference:1.0
+    environment:
+      DOMAIN: c.test
+      NAME_SERVER: 10.0.0.10
+      ACCOUNTS: "carol:carol-pass,dave:dave-pass"
+    ports: ["2527:2525"]
+    depends_on: [nameserver]
+    networks:
+      mail: { ipv4_address: 10.0.0.4 }
+
+  client-a:
+    build: { context: ., dockerfile: client/Dockerfile }
+    profiles: [tools]
+    stdin_open: true
+    tty: true
+    environment: { MAIL_HOST: 10.0.0.2 }
+    volumes: ["./results:/results", "./tests:/app/tests:ro"]
+    networks: [mail]
+
+  client-b:
+    build: { context: ., dockerfile: client/Dockerfile }
+    profiles: [tools]
+    stdin_open: true
+    tty: true
+    environment: { MAIL_HOST: 10.0.0.3 }
+    volumes: ["./results:/results", "./tests:/app/tests:ro"]
+    networks: [mail]
+
+  client-c:
+    build: { context: ., dockerfile: client/Dockerfile }
+    profiles: [tools]
+    stdin_open: true
+    tty: true
+    environment: { MAIL_HOST: 10.0.0.4 }
+    volumes: ["./results:/results", "./tests:/app/tests:ro"]
+    networks: [mail]
+
+networks:
+  mail:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.0.0.0/24
+          gateway: 10.0.0.1
+
+volumes:
+  mail-a-data:
+  mail-b-data:
